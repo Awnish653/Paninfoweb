@@ -1,0 +1,6 @@
+{
+  "name": "PAN // VERIFY",
+  "description": "Secure PAN Information Verification Terminal with real-time lookup, dynamic data rendering, and cybersecurity-themed admin management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
