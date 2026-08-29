@@ -79,8 +79,10 @@ export interface DatabaseSchema {
   logs: LogEntry[];
 }
 
-const DATA_DIR = path.join(process.cwd(), 'data');
-const DB_FILE = path.join(DATA_DIR, 'config.json');
+const LOCAL_DATA_DIR = path.join(process.cwd(), 'data');
+const LOCAL_DB_FILE = path.join(LOCAL_DATA_DIR, 'config.json');
+const TMP_DATA_DIR = path.join('/tmp', 'pan_verify_data');
+const TMP_DB_FILE = path.join(TMP_DATA_DIR, 'config.json');
 
 // Password hash helper using PBKDF2
 export function hashPassword(password: string, salt?: string): { hash: string; salt: string } {
@@ -174,13 +176,24 @@ class Database {
     this.state = this.load();
   }
 
+  private getDbFilePath(): string {
+    if (process.env.VERCEL) {
+      return TMP_DB_FILE;
+    }
+    return LOCAL_DB_FILE;
+  }
+
   private load(): DatabaseSchema {
     try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
+      // First check if tmp file exists (e.g. on warm Vercel lambda)
+      let raw: string | null = null;
+      if (fs.existsSync(TMP_DB_FILE)) {
+        raw = fs.readFileSync(TMP_DB_FILE, 'utf-8');
+      } else if (fs.existsSync(LOCAL_DB_FILE)) {
+        raw = fs.readFileSync(LOCAL_DB_FILE, 'utf-8');
       }
-      if (fs.existsSync(DB_FILE)) {
-        const raw = fs.readFileSync(DB_FILE, 'utf-8');
+
+      if (raw) {
         const parsed = JSON.parse(raw);
         // Merge with defaults in case of missing keys
         return {
@@ -196,22 +209,37 @@ class Database {
         };
       }
     } catch (e) {
-      console.error('Failed to load database file, resetting to default:', e);
+      console.error('Failed to load database file, using default state:', e);
     }
     this.save(DEFAULT_STATE);
     return DEFAULT_STATE;
   }
 
   private save(state: DatabaseSchema): void {
+    // Try primary path first
+    const primaryDir = process.env.VERCEL ? TMP_DATA_DIR : LOCAL_DATA_DIR;
+    const primaryFile = process.env.VERCEL ? TMP_DB_FILE : LOCAL_DB_FILE;
+
     try {
-      if (!fs.existsSync(DATA_DIR)) {
-        fs.mkdirSync(DATA_DIR, { recursive: true });
+      if (!fs.existsSync(primaryDir)) {
+        fs.mkdirSync(primaryDir, { recursive: true });
       }
-      const tmpFile = `${DB_FILE}.tmp.${Date.now()}`;
+      const tmpFile = `${primaryFile}.tmp.${Date.now()}`;
       fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf-8');
-      fs.renameSync(tmpFile, DB_FILE);
-    } catch (e) {
-      console.error('Failed to write database file:', e);
+      fs.renameSync(tmpFile, primaryFile);
+      return;
+    } catch {
+      // If primary failed (e.g. read-only fs on serverless), try /tmp fallback
+      try {
+        if (!fs.existsSync(TMP_DATA_DIR)) {
+          fs.mkdirSync(TMP_DATA_DIR, { recursive: true });
+        }
+        const tmpFile = `${TMP_DB_FILE}.tmp.${Date.now()}`;
+        fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf-8');
+        fs.renameSync(tmpFile, TMP_DB_FILE);
+      } catch (fallbackError) {
+        console.warn('Could not persist to disk, keeping state in memory:', fallbackError);
+      }
     }
   }
 
